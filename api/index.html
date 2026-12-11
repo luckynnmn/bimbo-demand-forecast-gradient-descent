@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bimbo demand forecast</title>
+<style>
+/* Layout idea: one column served by the FastAPI service itself. Ask, read the forecast, decide the order, then see the cost of being wrong. */
+:root{--bg:#f4f6f9;--card:#fff;--ink:#14233a;--mute:#5b6b82;--line:#dbe2ec;--navy:#1f3a5f;--green:#1f8a5b;--orange:#d9701f;--red:#b4332b;--warn-bg:#fff4e5;--warn-ink:#7a4510;--ok-bg:#e6f5ee;--display:'Segoe UI Semibold','Trebuchet MS',system-ui,sans-serif;--body:'Segoe UI',system-ui,-apple-system,sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e1626;--card:#16223a;--ink:#e8eef8;--mute:#9fb0c8;--line:#2a3a58;--navy:#8fb4ee;--green:#4cc38a;--orange:#f0974d;--red:#f0867f;--warn-bg:#3a2a14;--warn-ink:#f5cf9f;--ok-bg:#16382b;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0e1626;--card:#16223a;--ink:#e8eef8;--mute:#9fb0c8;--line:#2a3a58;--navy:#8fb4ee;--green:#4cc38a;--orange:#f0974d;--red:#f0867f;--warn-bg:#3a2a14;--warn-ink:#f5cf9f;--ok-bg:#16382b;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 16px/1.5 var(--body)}
+h1,h2{font-family:var(--display);margin:0;text-wrap:balance}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+.wrap{max-width:900px;margin:0 auto;padding:26px 16px 56px;display:flex;flex-direction:column;gap:18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px}
+.card h2{font-size:18px;color:var(--navy);margin-bottom:12px}
+.note{color:var(--mute);font-size:14px;margin:8px 0 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+<style>
+.top h1{font-size:clamp(24px,5vw,34px);line-height:1.15;color:var(--navy)}
+.top p{margin:8px 0 0;color:var(--mute);max-width:64ch}
+.facts{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.facts span{background:var(--card);border:1px solid var(--line);border-radius:999px;padding:3px 12px;font-size:14px}
+.status{display:inline-block;margin-top:12px;border-radius:999px;padding:3px 12px;font-size:14px;font-weight:600;background:var(--warn-bg);color:var(--warn-ink)}
+.status.ok{background:var(--ok-bg);color:var(--green)}
+</style>
+<header class="top">
+  <h1>Weekly bread forecast</h1>
+  <p>Enter a customer ID and pick a product. The service returns the suggested quantity for next week, and this page helps a planner decide how much safety margin to add.</p>
+  <div class="facts"><span>Explains 69% of the variation in demand</span><span>Typical error 4.2 units (guessing the average: 7.9)</span><span>All 10 products forecast a little low</span></div>
+  <span class="status" id="status">Checking the service...</span>
+</header>
+
+<section class="card" aria-labelledby="q-h">
+<style>
+.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;align-items:end}
+.form label{display:block;font-weight:600;font-size:14px;margin-bottom:4px}
+.modes{display:flex;gap:18px;margin-bottom:14px;font-weight:600;font-size:15px}
+.modes input{accent-color:var(--green);margin-right:6px}
+.form input,.form select{width:100%;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 10px}
+button.go{font:inherit;font-weight:600;border:0;border-radius:8px;padding:10px 16px;background:var(--navy);color:var(--card);cursor:pointer}
+button.go:hover{opacity:.9}
+:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+</style>
+<h2 id="q-h">1. Ask for a forecast</h2>
+<div class="modes" role="radiogroup" aria-label="Forecast for">
+  <label><input type="radio" name="mode" value="one" checked> One customer</label>
+  <label><input type="radio" name="mode" value="all"> Whole product</label>
+</div>
+<form class="form" id="f">
+  <div id="custbox"><label for="cust">Customer ID</label><input id="cust" type="number" min="0" step="1" value="1502792" required></div>
+  <div id="weekbox" hidden><label for="week">Week</label><select id="week">
+    <option value="9">Week 9 (actual known)</option>
+    <option value="10">Week 10 (no actual)</option>
+    <option value="11">Week 11 (no actual)</option></select></div>
+  <div><label for="prod">Product</label><select id="prod"></select></div>
+  <div><button class="go" type="submit">Get forecast</button></div>
+</form>
+<p class="note" id="err" role="alert"></p>
+</section>
+
+<section class="card" id="res" aria-labelledby="r-h" hidden>
+<style>
+.big{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}
+.tile{border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.tile span{display:block;font-size:14px;color:var(--mute)}
+.tile b{display:block;font-family:var(--display);font-size:30px;font-variant-numeric:tabular-nums;margin-top:2px}
+.tile.main{border-color:var(--green)}.tile.main b{color:var(--green)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.chip{border-radius:999px;padding:3px 12px;font-size:14px;background:var(--ok-bg);color:var(--green)}
+.chip.w{background:var(--warn-bg);color:var(--warn-ink)}
+.margin{margin-top:16px}
+.margin label{display:flex;justify-content:space-between;font-weight:600;font-size:15px}
+.margin input{width:100%;accent-color:var(--green);margin:8px 0 2px}
+</style>
+<h2 id="r-h">2. Forecast and safety margin</h2>
+<div class="big">
+  <div class="tile main"><span>Forecast</span><b id="fc"></b></div>
+  <div class="tile"><span>Safety margin</span><b id="mg"></b></div>
+  <div class="tile"><span>Suggested order</span><b id="ord"></b></div>
+</div>
+<div class="chips" id="chips"></div>
+<div id="pextra" hidden>
+  <style>.pextra{margin-top:14px;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;align-items:end}
+  .pextra label{font-weight:600;font-size:14px;display:block;margin-bottom:4px}
+  .pextra input{width:100%;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px}</style>
+  <div class="pextra">
+    <div><label for="lines">Order lines expected next week</label><input id="lines" type="number" min="1" step="1"></div>
+    <div class="note" id="pinfo" style="margin:0"></div>
+  </div>
+</div>
+<div class="margin"><label for="mslider">Share of the product's usual shortfall to add <output id="mo"></output></label>
+<input id="mslider" type="range" min="0" max="150" step="5" value="100">
+<p class="note" id="mnote"></p></div>
+</section>
+
+<section class="card" id="hist" aria-labelledby="h-h" hidden>
+<style>.hsvg{width:100%;height:auto;display:block}.hsvg text{fill:var(--mute);font:13px var(--body)}.hsvg .v{fill:var(--ink);font-weight:600}
+.hsvg .ba{fill:var(--navy)}.hsvg .bf{fill:var(--green)}.hsvg line{stroke:var(--line)}</style>
+<h2 id="h-h">Demand by week</h2>
+<svg class="hsvg" id="hsvg" viewBox="0 0 720 250" role="img" aria-label="Actual mean units per order line by week"></svg>
+<p class="note" id="hnote"></p>
+</section>
+
+<section class="card" id="cmp" aria-labelledby="cmp-h" hidden>
+<h2 id="cmp-h">Forecast against actual, week 9</h2>
+<div class="big">
+  <div class="tile"><span>Actual demand</span><b id="ca"></b></div>
+  <div class="tile main"><span>Forecast</span><b id="cf"></b></div>
+  <div class="tile"><span>Gap (forecast minus actual)</span><b id="cg"></b></div>
+</div>
+<p class="note" id="cnote2"></p>
+</section>
+
+<section class="card" id="cost" aria-labelledby="c-h" hidden>
+<style>
+.costin{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
+.costin input{width:100%;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.costin label{font-weight:600;font-size:14px;display:block;margin-bottom:4px}
+.tw{overflow-x:auto;margin-top:14px}
+table{width:100%;border-collapse:collapse;font-size:15px;font-variant-numeric:tabular-nums;min-width:520px}
+th,td{padding:8px 10px;text-align:right;border-bottom:1px solid var(--line)}
+th:first-child,td:first-child{text-align:left}
+th{font-size:13px;color:var(--mute);font-weight:600}
+.best{color:var(--green);font-weight:600}
+</style>
+<h2 id="c-h">3. What being wrong costs</h2>
+<div class="costin">
+  <div><label for="cw">Cost of one unit left over ($)</label><input id="cw" type="number" min="0" step="0.05" value="0.50"></div>
+  <div><label for="cm">Profit lost on one unit missed ($)</label><input id="cm" type="number" min="0" step="0.05" value="0.80"></div>
+</div>
+<p class="note">The two costs above are examples. Replace them with your own: the project data has no cost figures.</p>
+<div class="tw"><table>
+<thead><tr><th>If real demand is</th><th>Units</th><th>Cost if you order the forecast</th><th>Cost if you order the suggestion</th></tr></thead>
+<tbody id="cbody"></tbody></table></div>
+<p class="note" id="cnote"></p>
+</section>
+
+<section class="card" aria-labelledby="w-h">
+<style>
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}
+.grid label{display:flex;justify-content:space-between;font-weight:600;font-size:14px}
+.grid input{width:100%;accent-color:var(--green);margin:8px 0 0}
+.wtiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-top:14px}
+</style>
+<h2 id="w-h">4. What-if for the whole company</h2>
+<p class="note" style="margin:0 0 12px">Assumptions to explore, not results of the model. Drag a slider or type a number. A pilot with real costs is needed to measure the true saving.</p>
+<style>.pair{display:flex;gap:10px;align-items:center;margin-top:8px}.pair input[type=range]{flex:1;min-width:0;margin:0}
+.pair input[type=number]{width:96px;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 8px;text-align:right}
+.unit{font-size:14px;color:var(--mute);min-width:26px}</style>
+<div class="grid">
+  <div><label for="ys">Yearly sales (US$ billion)</label><div class="pair"><input id="ys" type="range" min="1" max="30" step="0.5" value="20"><input id="ysn" type="number" min="0.1" step="0.1" value="20" aria-label="Yearly sales in billions of dollars"><span class="unit">B</span></div></div>
+  <div><label for="yl">Sales lost to waste and empty shelves (%)</label><div class="pair"><input id="yl" type="range" min="0" max="2" step="0.01" value="0.1"><input id="yln" type="number" min="0" max="100" step="0.01" value="0.10" aria-label="Share of sales lost, percent"><span class="unit">%</span></div></div>
+  <div><label for="yk">Loss left with the forecast (%)</label><div class="pair"><input id="yk" type="range" min="0" max="100" step="0.5" value="76"><input id="ykn" type="number" min="0" max="100" step="0.5" value="76" aria-label="Loss left with the forecast, percent"><span class="unit">%</span></div></div>
+</div>
+<div class="wtiles">
+  <div class="tile"><span>Loss today</span><b id="wb"></b></div>
+  <div class="tile"><span>Loss with the forecast</span><b id="wa"></b></div>
+  <div class="tile main"><span>Dollars saved per year</span><b id="ws"></b></div>
+</div>
+</section>
+
+<p class="note">Safety margins come from the validation week (week 9): for each product, how far the forecast total was below the real total. Products 36610 and 45143 are the least accurate (R&sup2; 0.14 and 0.19), so a planner should review them more closely. Yearly sales: Grupo Bimbo reports more than US$20 billion.</p>
+</div>
+<script>
+var $=function(i){return document.getElementById(i)};
+/* Validation week 9, per product (Table 10 of the report): mean actual, mean forecast, R2 on the log scale, total error in percent */
+var P0=[
+ {id:2425,r2:.476,err:3.9},{id:1278,r2:.443,err:15.5},{id:1284,r2:.352,err:9.3},{id:43285,r2:.417,err:10.9},
+ {id:36610,r2:.141,err:8.1},{id:2233,r2:.683,err:26.0},{id:1240,r2:.519,err:13.8},{id:1250,r2:.565,err:16.1},
+ {id:45143,r2:.185,err:7.2},{id:1242,r2:.462,err:8.8}];
+/* Actual weekly demand per product, weeks 3 to 9 (outputs/final/weekly_product_summary.csv): week, order lines, mean units per line, total units */
+var ACT={"1240":[[3,327755,5.7944,1899139],[4,316611,5.8057,1838156],[5,307740,5.7731,1776614],[6,303221,5.6548,1714658],[7,305536,5.5881,1707374],[8,296479,5.4854,1626317],[9,289313,5.5476,1604987]],"1242":[[3,310159,5.0496,1566166],[4,302721,5.1662,1563903],[5,296133,5.2259,1547549],[6,292041,5.1279,1497551],[7,291872,5.157,1505179],[8,280969,4.9753,1397902],[9,269969,4.8561,1311004]],"1250":[[3,278623,6.418,1788198],[4,271788,6.5694,1785487],[5,268122,6.5593,1758698],[6,265906,6.3747,1695077],[7,268414,6.4547,1732525],[8,260197,6.4672,1682751],[9,247438,6.3625,1574328]],"1278":[[3,198808,12.0292,2391500],[4,198007,13.0099,2576050],[5,198681,14.1813,2817563],[6,202130,14.8722,3006123],[7,206494,15.0472,3107164],[8,201998,14.7599,2981463],[9,191972,13.8392,2656733]],"1284":[[3,224283,10.0123,2245586],[4,242045,10.9204,2643231],[5,255290,11.977,3057615],[6,262170,12.2323,3206937],[7,259859,12.6138,3277812],[8,227247,12.1751,2766746],[9,199296,11.7496,2341652]],"2233":[[3,286806,5.944,1704762],[4,276714,5.7936,1603163],[5,268352,5.6976,1528968],[6,268028,5.4023,1447968],[7,288046,5.4493,1569636],[8,291835,5.5013,1605475],[9,295769,5.5509,1641789]],"2425":[[3,131353,21.804,2864024],[4,138797,24.6015,3414616],[5,141981,27.3095,3877425],[6,140011,26.5812,3721666],[7,139225,27.0755,3769585],[8,131091,25.0499,3283817],[9,122060,22.9194,2797541]],"36610":[[3,36318,45.3488,1646979],[4,38361,46.2706,1774988],[5,38936,45.6889,1778944],[6,39006,45.9304,1791560],[7,40336,46.1235,1860439],[8,40946,45.9618,1881953],[9,42054,46.2591,1945380]],"43285":[[3,179959,13.1009,2357631],[4,171773,12.7193,2184835],[5,167393,12.567,2103623],[6,165467,12.5192,2071511],[7,172585,12.4742,2152862],[8,175197,12.1864,2135026],[9,177076,12.1556,2152463]],"45143":[[3,26103,49.841,1300999],[4,28270,51.4727,1455134],[5,26274,51.337,1348828],[6,26687,50.9677,1360176],[7,29020,50.4643,1464474],[8,30395,50.9021,1547170],[9,30118,50.857,1531710]]};
+/* Forecast of the test weeks from the notebook (outputs/final/test_predictions_by_product_week.csv): order lines, total units, mean units per line */
+var FC={"1240":{"10":[13938,64992.6,4.663],"11":[6857,35299.2,5.1479]},"1242":{"10":[13076,55944.2,4.2784],"11":[12827,55676.4,4.3406]},"1250":{"10":[11680,60735.6,5.2],"11":[11444,60817.0,5.3143]},"1278":{"10":[9224,105746.7,11.4643],"11":[9169,106599.5,11.6261]},"1284":{"10":[8806,93850.0,10.6575],"11":[8127,86857.4,10.6875]},"2233":{"10":[14437,62711.9,4.3438],"11":[14231,59629.1,4.1901]},"2425":{"10":[5605,122669.5,21.8857],"11":[5349,115472.2,21.5876]},"36610":{"10":[2155,95563.2,44.3449],"11":[2023,85612.5,42.3196]},"43285":{"10":[8756,95091.5,10.8602],"11":[8753,94566.9,10.8039]},"45143":{"10":[1601,76882.0,48.0212],"11":[1520,70840.8,46.6058]}};
+var LINES9={},TOT9={},MEAN9={};
+Object.keys(ACT).forEach(function(k){var w=ACT[k][ACT[k].length-1];LINES9[k]=w[1];MEAN9[k]=w[2];TOT9[k]=w[3]});
+var ROWS={9:1865065,10:89278,11:80300};
+var LINES9={2425:122060,1278:191972,1284:199296,43285:177076,36610:42054,2233:295769,1240:289313,1250:247438,45143:30118,1242:269969};
+var P=P0, TYPICAL=4.17, last=null, mode='one';
+P.forEach(function(p){var o=document.createElement('option');o.value=p.id;o.textContent='Product '+p.id;$('prod').appendChild(o)});
+$('prod').value=1242;
+function linesFor(id,w){return Math.round(LINES9[id]*ROWS[w]/ROWS[9])}
+function prod(){var id=+$('prod').value;return P.filter(function(p){return p.id===id})[0]}
+function money(v){var a=Math.abs(v);if(a>=1e9)return '$'+(v/1e9).toFixed(2)+'B';if(a>=1e6)return '$'+(v/1e6).toFixed(a>=1e8?0:1)+'M';if(a>=1e3)return '$'+Math.round(v/1e3)+'K';return '$'+v.toFixed(2)}
+fetch('/health').then(function(r){return r.json()}).then(function(h){
+  $('status').textContent='Service ready. Model '+h.model_id;$('status').className='status ok'}).catch(function(){
+  $('status').textContent='Service not reachable. Start it with: python -m uvicorn app:app --host 127.0.0.1 --port 8000'});
+function suggestion(){
+  if(!last)return;
+  var p=prod(),share=+$('mslider').value/100,e=p.err/100*share,f;
+  if(mode==='all'){var L=+$('lines').value||0;f=(last.recorded?last.mean:last.average_units_per_customer)*L}else{f=last.predicted_units}
+  var order=e<1?f/(1-e):f, mg=order-f;
+  var fmt=function(v){return mode==='all'?Math.round(v).toLocaleString('en-US'):v.toFixed(1)};
+  $('fc').textContent=fmt(f)+' units';$('mg').textContent='+'+fmt(mg);$('ord').textContent=fmt(order)+' units';
+  $('mo').textContent=Math.round(share*100)+'% of '+p.err.toFixed(1)+'%';
+  $('mnote').textContent='In the test week the forecast for product '+p.id+' was '+p.err.toFixed(1)+'% below real demand, so the suggestion raises the forecast by that share. It is a starting point to tune in a pilot.';
+  var chips=[];
+  if(mode==='all'&&last.recorded){
+    var ch=(last.mean/MEAN9[p.id]-1)*100;
+    chips.push(['Forecast mean '+last.mean.toFixed(1)+' units per order line, week 9 actual '+MEAN9[p.id].toFixed(1)+' ('+(ch>0?'+':'')+ch.toFixed(1)+'%)',0]);
+    chips.push(['Week '+last.week+' has no actual in the data, so there is nothing to compare with',1]);
+    if(p.r2<.2)chips.push(['Low accuracy product (R\u00b2 '+p.r2+'): review by hand with market knowledge',1]);
+    $('pinfo').textContent='The test file has '+last.rows.toLocaleString('en-US')+' order lines for this product in week '+last.week+', a part of all customers, so the total is not comparable with the week 9 total. Compare the mean per line instead. The forecast is the result of the test notebook.';
+    $('chips').innerHTML=chips.map(function(c){return '<span class="chip'+(c[1]?' w':'')+'">'+c[0]+'</span>'}).join('');
+    $('cost').hidden=true;return;
+  }
+  if(mode==='all'){
+    chips.push([last.customers_with_history.toLocaleString('en-US')+' customers have history with this product',0]);chips.push(['Week '+$('week').value+' has no actual in the data, so there is nothing to compare with',1]);
+    $('pinfo').textContent='Average forecast per customer: '+last.average_units_per_customer.toFixed(1)+' units. If every customer with history ordered, the total would be '+Math.round(last.total_units_all).toLocaleString('en-US')+' units. Not every customer orders every week, so the forecast uses the number of order lines you expect. The default is an estimate from the mix of week 9 and the size of the test file for this week.';
+    if(p.r2<.2)chips.push(['Low accuracy product (R\u00b2 '+p.r2+'): review by hand with market knowledge',1]);
+    $('chips').innerHTML=chips.map(function(c){return '<span class="chip'+(c[1]?' w':'')+'">'+c[0]+'</span>'}).join('');
+    $('cost').hidden=true;return;
+  }
+  chips.push(last.known_pair?['This customer has ordered this product before',0]:['New customer-product pair: the forecast uses the product average and is less certain',1]);
+  if(!last.known_customer)chips.push(['Customer not in the history',1]);
+  if(p.r2<.2)chips.push(['Low accuracy product (R² '+p.r2+'): review by hand with market knowledge',1]);
+  $('chips').innerHTML=chips.map(function(c){return '<span class="chip'+(c[1]?' w':'')+'">'+c[0]+'</span>'}).join('');
+  cost(f,order);
+}
+function cost(f,order){
+  var cw=+$('cw').value||0,cm=+$('cm').value||0;
+  var sc=[['Low',Math.max(0,f-TYPICAL)],['As forecast',f],['High',f+TYPICAL]];
+  function c(q,d){return Math.max(0,q-d)*cw+Math.max(0,d-q)*cm}
+  $('cbody').innerHTML=sc.map(function(s){var a=c(f,s[1]),b=c(order,s[1]);
+    return '<tr><td>'+s[0]+'</td><td>'+s[1].toFixed(1)+'</td><td class="'+(a<b?'best':'')+'">$'+a.toFixed(2)+'</td><td class="'+(b<a?'best':'')+'">$'+b.toFixed(2)+'</td></tr>'}).join('');
+  $('cnote').textContent='Low and high use the typical error of the project, '+TYPICAL+' units, around the forecast. The cost is for this one customer and product in one week. The cheaper choice is in green.';
+}
+$('f').addEventListener('submit',function(ev){
+  ev.preventDefault();$('err').textContent='';
+  var all=mode==='all',w=+$('week').value,id=+$('prod').value;
+  if(all&&w===9){showWeek9(id);return}
+  if(all){showTest(id,w);return}
+  var url=all?'/predict_product':'/predict';
+  var body=all?{product_id:id}:{customer_id:+$('cust').value,product_id:id};
+  fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+  .then(function(r){if(!r.ok)throw new Error('The service answered '+r.status+'. Check the customer ID and restart the service if you just changed app.py.');return r.json()})
+  .then(function(j){last=j;$('cmp').hidden=true;$('res').hidden=false;$('pextra').hidden=!all;$('cost').hidden=all;$('hist').hidden=!all;if(all){drawHist(id,null);$('hnote').textContent='Mean units per order line, product '+id+', weeks 3 to 9. Weeks 10 and 11 have no actual, so the history shows the level the forecast is compared against.'}
+    if(all){$('lines').value=linesFor(id,w)}
+    suggestion()})
+  .catch(function(e){$('err').textContent=(e.message&&e.message.indexOf('service answered')===0)?e.message:'The service is not reachable. Open this page from http://127.0.0.1:8000 while the service is running.'});
+});
+function drawHist(id,extras){
+  extras=extras||[];var d=ACT[id],n=d.length+extras.length,mx=0,i;
+  d.forEach(function(x){mx=Math.max(mx,x[2])});extras.forEach(function(e){mx=Math.max(mx,e.v)});
+  var W=720,H=250,pl=10,pb=30,pt=24,bw=Math.min(64,(W-2*pl)/n-14),gap=(W-2*pl-bw*n)/(n+1),svg='';
+  svg+='<line x1="'+pl+'" x2="'+(W-pl)+'" y1="'+(H-pb)+'" y2="'+(H-pb)+'"/>';
+  var bars=d.map(function(x){return {l:'W'+x[0],v:x[2],c:'ba'}});
+  extras.forEach(function(e){bars.push({l:e.l,v:e.v,c:'bf'})});
+  bars.forEach(function(b,k){
+    var h=(H-pb-pt)*b.v/mx,x=pl+gap+k*(bw+gap),y=H-pb-h;
+    svg+='<rect class="'+b.c+'" x="'+x.toFixed(1)+'" y="'+y.toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+h.toFixed(1)+'" rx="4"/>';
+    svg+='<text class="v" x="'+(x+bw/2).toFixed(1)+'" y="'+(y-6).toFixed(1)+'" text-anchor="middle">'+b.v.toFixed(1)+'</text>';
+    svg+='<text x="'+(x+bw/2).toFixed(1)+'" y="'+(H-10)+'" text-anchor="middle">'+b.l+'</text>'});
+  $('hsvg').innerHTML=svg;
+}
+function showTest(id,w){
+  var f10=FC[id][10],f11=FC[id][11],cur=FC[id][w],ex=[{l:'W10',v:f10[2]}];
+  if(w===11)ex.push({l:'W11',v:f11[2]});
+  last={recorded:true,mean:cur[2],rows:cur[0],week:w};
+  $('cmp').hidden=true;$('res').hidden=false;$('pextra').hidden=false;$('cost').hidden=true;$('hist').hidden=false;
+  $('lines').value=cur[0];drawHist(id,ex);
+  $('hnote').textContent='Mean units per order line, product '+id+'. Dark bars are actual demand, weeks 3 to 9. Green bars are the forecast of the test weeks. Weeks 10 and 11 have no actual, so there is no gap to measure.';
+  suggestion();
+}
+function showWeek9(id){
+  var p=prod(),lines=LINES9[id],act=TOT9[id],fc=act*(1-p.err/100),gap=fc-act,f=function(v){return Math.round(v).toLocaleString('en-US')};
+  last=null;$('res').hidden=true;$('cost').hidden=true;$('cmp').hidden=false;$('hist').hidden=false;drawHist(id,[{l:'W9 forecast',v:MEAN9[id]*(1-p.err/100)}]);$('hnote').textContent='Mean units per order line, product '+id+'. The green bar is the forecast for week 9; the dark bar next to it is the actual.';
+  $('ca').textContent=f(act)+' units';$('cf').textContent=f(fc)+' units';
+  $('cg').textContent=(gap>0?'+':'')+f(gap)+' ('+(gap/act*100).toFixed(1)+'%)';
+  $('cnote2').textContent='Product '+id+', '+lines.toLocaleString('en-US')+' order lines. Week 9 was kept out of the learning, so this is an honest test. The forecast is below the actual by '+p.err.toFixed(1)+'%, which is why a safety margin is suggested. Actual demand for weeks 10 and 11 does not exist in the data, so only week 9 can be compared this way.'+(p.r2<.2?' This product is one of the least accurate (R\u00b2 '+p.r2+').':'');
+}
+['mslider','cw','cm','lines'].forEach(function(i){$(i).addEventListener('input',suggestion)});
+document.querySelectorAll('input[name=mode]').forEach(function(r){r.addEventListener('change',function(){
+  mode=r.value;$('custbox').hidden=mode==='all';$('weekbox').hidden=mode!=='all';last=null;$('res').hidden=true;$('cost').hidden=true;$('cmp').hidden=true;$('hist').hidden=true;$('err').textContent=''})});
+['prod','week'].forEach(function(i){$(i).addEventListener('change',function(){last=null;$('res').hidden=true;$('cost').hidden=true;$('cmp').hidden=true;$('hist').hidden=true})});
+function what(){
+  var s=(+$('ysn').value||0)*1e9,l=(+$('yln').value||0)/100,k=Math.min(1,Math.max(0,(+$('ykn').value||0)/100)),b=s*l,a=b*k;
+  $('wb').textContent=money(b);$('wa').textContent=money(a);$('ws').textContent=money(b-a)}
+[['ys','ysn'],['yl','yln'],['yk','ykn']].forEach(function(p){
+  $(p[0]).addEventListener('input',function(){$(p[1]).value=p[0]==='yl'?(+$(p[0]).value).toFixed(2):$(p[0]).value;what()});
+  $(p[1]).addEventListener('input',function(){$(p[0]).value=$(p[1]).value;what()})});
+what();
+</script>
+</body>
+</html>
