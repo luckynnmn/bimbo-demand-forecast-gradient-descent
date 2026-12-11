@@ -162,47 +162,117 @@ python load_and_test_demo.py
 
 If you see `Check 1 ... FAIL` or `Missing ...`, run the training notebook again (section 4).
 
-## 8. Start the forecast API and test it
-The frozen equation is also served by a small local API (FastAPI). It uses compact lookup files in `api/artifacts/` (13 MB), so it needs **no SQL Server and no training**. You need **two terminals**.
+## 8. Forecast service and web page (API)
 
-**8.1 Install the packages (only once).** In the first terminal, with `(.venv)` active:
+The frozen model can be used without SQL Server, a database, or the training code. A small service (FastAPI) loads the saved equation and the history tables and answers forecast requests. The same service also serves a web page for planners.
+
+| File | What it is |
+|---|---|
+| `api/app.py` | The service: `/health`, `/predict`, `/predict_product`, and the web page at `/` |
+| `api/static/index.html` | The web page (forecast, safety margin, cost of being wrong, what-if) |
+| `api/artifacts/` | The saved model (`model.npz`), the history tables (`history_compact.npz`), and `model_metadata.json` |
+| `api/smoke_check_api.py` | A short test that prints `PASS` when the service gives the reference forecast |
+| `api/requirements-api.txt` | The packages the service needs (FastAPI, Uvicorn, NumPy) |
+
+### 8.1 Install the packages (once)
+
+Open PowerShell in the project folder and run:
+
 ```powershell
-cd api
-pip install -r requirements-api.txt
+cd C:\Users\Nhi\bimbo-gd-project-P1
+.\.venv\Scripts\Activate.ps1
+pip install -r api\requirements-api.txt
 ```
-**8.2 Start the server (terminal 1).**
+
+The line in the terminal starts with `(.venv)` when the environment is active.
+
+### 8.2 Start the service (Terminal 1)
+
 ```powershell
+cd C:\Users\Nhi\bimbo-gd-project-P1\api
 python -m uvicorn app:app --host 127.0.0.1 --port 8000
 ```
-You must see `Application startup complete.` and `Uvicorn running on http://127.0.0.1:8000`. **Leave this terminal open**; it is the running server.
 
-**8.3 Run the smoke check (terminal 2).** In VS Code click the **+** of the terminal panel to open a second terminal, activate the environment again (`.\.venv\Scripts\Activate.ps1` from the project folder), then:
+Wait for the line `Application startup complete`. **Keep this window open**: the service runs as long as it is open. Press `Ctrl+C` to stop it.
+
+### 8.3 Check that it works (Terminal 2)
+
+Open a **second** PowerShell window:
+
 ```powershell
-cd api
+cd C:\Users\Nhi\bimbo-gd-project-P1\api
+..\.venv\Scripts\Activate.ps1
 python smoke_check_api.py
 ```
-The script (a) calls `GET /health` and checks `{"status": "ready", "model_id": "..."}`, (b) sends the example request stored in `artifacts/model_metadata.json` to `POST /predict`, (c) compares the answer with the reference computed by the full original pipeline when the model was frozen (tolerance 1e-6 on the log scale). The last line must be:
-```
-PASS: health and forecast match the supplied reference.
-```
-**8.4 Try the API yourself (optional).**
-- In a browser open `http://127.0.0.1:8000/health`: you see `{"status":"ready","model_id":"bimbo-gd-linear-1fddf012c1b6"}` (the address `http://127.0.0.1:8000/` alone shows "Not Found"; this is normal).
-- Open `http://127.0.0.1:8000/docs`, click `POST /predict` → **Try it out**, enter `{"customer_id": 1502792, "product_id": 1242}` and click **Execute**. The answer is about **5.7 units**.
-- Or in PowerShell:
-```powershell
-Invoke-RestMethod -Uri http://127.0.0.1:8000/predict -Method Post -ContentType "application/json" -Body '{"customer_id":1502792,"product_id":1242}'
-```
-The answer contains `predicted_units`, `predicted_log_demand`, the four feature values and the flags `known_customer`, `known_product`, `known_pair`. A customer or product that the model has never seen receives the overall average level instead of an error, and the flags say so.
 
-**8.5 Stop the server.** Click the terminal that runs the server and press `Ctrl + C`.
+Expected: `PASS: health and forecast match the supplied reference.` followed by the forecast for customer 1502792 and product 1242 (about 5.7 units).
 
-| Problem | What to do |
+### 8.4 Use the web page
+
+Open this address in Chrome or Edge while the service is running:
+
+```
+http://127.0.0.1:8000
+```
+
+The green line at the top ("Service ready") shows that the page is connected to the model. Do not open `index.html` by double-clicking it, and do not use Live Server: the page needs the service.
+
+**One customer.** Type a Customer ID, pick one of the 10 products, and press **Get forecast**.
+
+- You get the forecast for next week in units.
+- **Safety margin:** the forecast was below real demand for every product in the test week. The slider adds a share of that product's shortfall (from Table 10 of the report) to give a suggested order.
+- **What being wrong costs:** type the cost of one unit left over and the profit lost on one unit missed (the values shown are only examples). The table compares the cost of ordering the forecast with ordering the suggestion for low, expected, and high demand.
+
+**Whole product.** Pick a week and a product. No Customer ID is needed.
+
+| Week | What you see |
 |---|---|
-| `No module named uvicorn` | `(.venv)` is not active or step 8.1 was skipped |
-| `Address already in use` | close the old server (`Ctrl + C`) or use `--port 8001` (then change the URL in `smoke_check_api.py`) |
-| The smoke check cannot connect | the server of step 8.2 is not running |
+| Week 9 | Actual demand, forecast, and the gap. Week 9 was never used to learn the weights. |
+| Week 10 and Week 11 | The forecast of the test notebook for that week next to the actual history of weeks 3 to 9. Weeks 10 and 11 have no actual in the data, so there is no gap. |
 
-`api/build_artifacts.py` (optional) rebuilds the artifacts from `history_stats_final.pkl`; the 200 MB history file is not stored in the repository.
+The chart shows the mean units per order line. The test file holds only part of the customers, so totals of weeks 10 and 11 cannot be compared with the total of week 9; the mean per line can.
+
+**What-if for the whole company.** Set yearly sales, the share of sales lost to waste and empty shelves, and the share of that loss that remains after using the forecast. You can drag a slider or type a number. These are assumptions to explore, not results of the model: the project data has no cost figures, so the true saving needs a pilot.
+
+### 8.5 Call the service from PowerShell (optional)
+
+```powershell
+# Health
+Invoke-RestMethod http://127.0.0.1:8000/health
+
+# One customer and one product
+Invoke-RestMethod -Uri http://127.0.0.1:8000/predict -Method Post -ContentType "application/json" -Body '{"customer_id": 1502792, "product_id": 1242}'
+
+# A whole product (sum over all customers that have history with it)
+Invoke-RestMethod -Uri http://127.0.0.1:8000/predict_product -Method Post -ContentType "application/json" -Body '{"product_id": 1242}'
+```
+
+The interactive page `http://127.0.0.1:8000/docs` lets you try the same requests with a button.
+
+| Request | Answer |
+|---|---|
+| `GET /health` | `{"status": "ready", "model_id": "..."}` |
+| `POST /predict` | The forecast of one customer-product pair: `predicted_units`, the four features, and whether the customer, product, and pair are known |
+| `POST /predict_product` | `customers_with_history`, `average_units_per_customer`, and `total_units_all` (the total if every customer with history orders) |
+
+An invalid request (for example a negative ID) returns status 422.
+
+### 8.6 If something goes wrong
+
+| What you see | Cause and fix |
+|---|---|
+| `ConnectionRefusedError` or "Service not reachable" | The service is not running. Start it (8.2) and keep that window open. |
+| `No module named uvicorn` or `fastapi` | Run `pip install -r api\requirements-api.txt` with the environment active. |
+| `Could not import module "app"` | You are not in the `api` folder. Run `cd api` first. |
+| Page shows `Internal Server Error` | `index.html` is not found. Put it in `api\static\index.html` (or in `api\`) and reload. |
+| Page shows `{"detail":"Not Found"}` | The running service is the old version. Stop it with `Ctrl+C` and start it again. |
+| Port 8000 is busy | Close the old terminal, or start with `--port 8001` and open `http://127.0.0.1:8001`. |
+| "The service answered 500" after you changed `app.py` | Restart the service so the new code is loaded. |
+
+### 8.7 How the service gives the same answer as the project
+
+The service rebuilds the same four features as training (`mean3_cust_prod`, `te_product`, `te_customer`, `is_new_cust_prod`) from the saved history tables and applies the saved equation. A test against the original pipeline showed a largest difference of 3.1e-7 in the forecast. A customer, product, or pair that has no history gets the average level instead of an error, as in training.
+
 
 ## 9. Draw the charts of the paper and the slides
 `summarize_results.py` reads the files saved by the two notebooks (it trains and tests nothing, and needs no database) and draws all the charts used in `report/P2_Final_Report.pdf` and `report/Stakeholder_Presentation.pptx`. Run it from the project folder:
